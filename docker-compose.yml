@@ -110,6 +110,13 @@ services:
       - filedata:/data/files
     ports:
       - "127.0.0.1:8081:8080"
+    # Without it "up --wait" (baslat.sh) reports ready before the application answers.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/settings"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
