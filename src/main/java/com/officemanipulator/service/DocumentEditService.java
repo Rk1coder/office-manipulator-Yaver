@@ -52,6 +52,9 @@ public class DocumentEditService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private GeminiImageService imageService;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.officemanipulator.preview.DoclingClient docling;
+
     @org.springframework.beans.factory.annotation.Autowired
     public DocumentEditService(
             JobRepository jobRepository,
@@ -254,7 +257,7 @@ public class DocumentEditService {
                     editJob.setEditMode("TEMPLATE");
                 } else {
                     // Radical (structural) edit: the original stays untouched and a new document is generated.
-                    String documentContext = formatForEdit(content, originalJob.getFormat());
+                    String documentContext = readText(originalJob, content);
                     var before = JobUsage.snapshot(editJob);
                     OrchestratorResult result = orchestrator.runEdit(editJob, documentContext);
                     before.apply(editJob, result.inputTokens(), result.outputTokens(), result.cost());
@@ -306,9 +309,9 @@ public class DocumentEditService {
 
     /**
      * Asks the model for changed text slots only and writes them into a copy of the original file
-     * (template, styles, images kept). Null when the model calls the edit radical, the target format
-     * differs, or the change can't be written without losing formatting — the caller then generates
-     * a new document instead.
+     * (template, styles, images kept). Null only when the model calls the edit radical, the target format
+     * differs or the document has no text slots — the caller then generates a new document instead.
+     * Any other failure fails the job: a document used as a template is never silently redesigned.
      */
     @SuppressWarnings("unchecked")
     private Path tryTemplateEdit(Job editJob, Job originalJob, PreviewData content) throws java.io.IOException {
@@ -318,13 +321,21 @@ public class DocumentEditService {
         if (slots.isEmpty()) return null;
         StringBuilder listing = new StringBuilder();
         String[] slide = {""};
+        List<Integer> withBody = "pptx".equals(content.type()) ? directPatchService.slidesWithBody(Path.of(originalJob.getFilePath())) : List.of();
         slots.forEach((id, text) -> {
             // Ids count slides from 0 while people count from 1 ("after slide 3"); a heading per slide bridges that.
             if (id.startsWith("slides/") && !id.startsWith(slide[0])) {
                 slide[0] = id.substring(0, id.indexOf('/', 7) + 1);
-                listing.append("--- SLIDE ").append(Integer.parseInt(slide[0].substring(7, slide[0].length() - 1)) + 1).append(" ---\n");
+                int index = Integer.parseInt(slide[0].substring(7, slide[0].length() - 1));
+                listing.append("--- SLIDE ").append(index + 1).append(withBody.contains(index) ? "" : " (no bullet box)").append(" ---\n");
             }
-            listing.append('[').append(id).append("] ").append(text).append('\n');
+            listing.append('[').append(id).append("] ");
+            // A block's role ({h1}, {p}) lets a rebuild pick the right block to copy.
+            var block = java.util.regex.Pattern.compile("blocks/(\\d+)/text").matcher(id);
+            if (block.matches() && preview.get("blocks") instanceof List<?> blocks
+                    && blocks.get(Integer.parseInt(block.group(1))) instanceof Map<?, ?> b && b.get("type") != null)
+                listing.append('{').append(b.get("type")).append("} ");
+            listing.append(text).append('\n');
         });
         Map<String, String> pictures = directPatchService.pictures(Path.of(originalJob.getFilePath()), content.type());
         if (!pictures.isEmpty()) {
@@ -334,26 +345,40 @@ public class DocumentEditService {
 
         var before = JobUsage.snapshot(editJob);
         com.fasterxml.jackson.databind.JsonNode edit;
-        try {
-            var result = orchestrator.runTemplateEdit(editJob, listing.toString());
-            before.apply(editJob, result.inputTokens(), result.outputTokens(), result.cost());
-            edit = objectMapper.readTree(result.editJson());
-        } catch (IllegalStateException e) {
-            // The model skipped submit_template_edit (common with small self-hosted models): fall back, don't fail.
-            log.info("Edit job {} got no template edit ({}); generating a new document", editJob.getId(), e.getMessage());
-            return null;
+        // A skipped, garbled or empty answer (small models, provider hiccups) is tried again. It never
+        // turns into a document in our own design: only an explicit radical=true does that.
+        for (int attempt = 1; ; attempt++) {
+            String problem;
+            try {
+                var result = orchestrator.runTemplateEdit(editJob, listing.toString());
+                before.apply(editJob, result.inputTokens(), result.outputTokens(), result.cost());
+                before = JobUsage.snapshot(editJob);
+                log.debug("Edit job {} template edit: {}", editJob.getId(), result.editJson());
+                edit = objectMapper.readTree(result.editJson());
+                if (edit.path("radical").asBoolean(false) || !edit.path("changes").isEmpty() || !edit.path("newPages").isEmpty()
+                        || !edit.path("rebuild").isEmpty() || !edit.path("images").isEmpty()) break;
+                problem = "Model hiçbir değişiklik döndürmedi.";
+            } catch (IllegalStateException e) {
+                problem = e.getMessage();
+            }
+            if (attempt >= TEMPLATE_ATTEMPTS) throw new IllegalStateException(TEMPLATE_FAILED + problem);
+            log.info("Edit job {} got no usable template edit ({}); retrying", editJob.getId(), problem);
         }
         Map<String, String> changes = new java.util.LinkedHashMap<>();
-        edit.path("changes").forEach(c -> changes.put(c.path("id").asText(), c.path("text").asText()));
+        edit.path("changes").forEach(c -> changes.put(c.path("id").asText(), withoutRole(c.path("text").asText())));
         Map<String, String> imagePrompts = new java.util.LinkedHashMap<>();
         edit.path("images").forEach(i -> {
             String id = TemplateEdit.bare(i.path("id").asText());
             if (pictures.containsKey(id) && !i.path("prompt").asText().isBlank()) imagePrompts.put(id, i.path("prompt").asText());
         });
-        if (edit.path("radical").asBoolean(false) || (changes.isEmpty() && edit.path("newPages").isEmpty() && imagePrompts.isEmpty())) {
+        if (!edit.path("radical").asBoolean(false) && !edit.path("rebuild").isEmpty())
+            return rebuildFromTemplate(editJob, originalJob, content.type(), edit.path("rebuild"), imagePrompts);
+        if (edit.path("radical").asBoolean(false)) {
             log.info("Edit job {} needs a new document: {}", editJob.getId(), edit.path("reason").asText());
             return null;
         }
+        if (changes.isEmpty() && edit.path("newPages").isEmpty() && imagePrompts.isEmpty())
+            throw new IllegalStateException(TEMPLATE_FAILED + "Model hiçbir değişiklik döndürmedi.");
         Path outputPath = storageService.resolveOutputPath(editJob.getId(), editJob.getFormat());
         try {
             List<DirectPatchService.NewPage> pages = new java.util.ArrayList<>();
@@ -370,10 +395,110 @@ public class DocumentEditService {
             return outputPath;
         } catch (IllegalArgumentException e) {
             // Unknown slot or text the original's runs can't take without losing formatting.
-            log.info("Edit job {} can't keep the template ({}); generating a new document", editJob.getId(), e.getMessage());
             java.nio.file.Files.deleteIfExists(outputPath);
-            return null;
+            throw new IllegalStateException(TEMPLATE_FAILED + e.getMessage(), e);
         }
+    }
+
+    private static final java.util.regex.Pattern UNIT = java.util.regex.Pattern.compile("^(slides|blocks)/\\d+");
+    private static final int MAX_REBUILT_PAGES = 80;
+    private static final int TEMPLATE_ATTEMPTS = 3;
+    private static final String TEMPLATE_FAILED = "Şablon korunarak düzenlenemedi; tekrar deneyin ya da başka bir model seçin. ";
+
+    /**
+     * The document as the model's ordered list of copies of the template's own pages, each with its own
+     * text: design, pictures and charts come from the template whatever the new page count.
+     */
+    private Path rebuildFromTemplate(Job editJob, Job originalJob, String type, com.fasterxml.jackson.databind.JsonNode items,
+                                     Map<String, String> imagePrompts) throws java.io.IOException {
+        Path original = Path.of(originalJob.getFilePath());
+        items = splitPages(items);
+        Path outputPath = storageService.resolveOutputPath(editJob.getId(), editJob.getFormat());
+        Path copies = outputPath.resolveSibling(editJob.getId() + "-copies." + type);
+        try {
+            if (items.size() > MAX_REBUILT_PAGES) throw new IllegalArgumentException("En fazla " + MAX_REBUILT_PAGES + " sayfa kurulabilir.");
+            List<Integer> order = new java.util.ArrayList<>();
+            List<Integer> rowCounts = new java.util.ArrayList<>();
+            List<Integer> withBody = type.equals("pptx") ? directPatchService.slidesWithBody(original) : List.of();
+            for (var item : items) {
+                int index = pageIndex(item.path("copyOf").asText());
+                // Models mix slide numbers with 0-based ids: when every change names one other page, that page was meant.
+                var named = new java.util.HashSet<String>();
+                item.path("changes").forEach(c -> {
+                    var unit = UNIT.matcher(TemplateEdit.bare(c.path("id").asText()));
+                    if (unit.find()) named.add(unit.group());
+                });
+                if (named.size() == 1) index = pageIndex(named.iterator().next());
+                // Bullet lines need a slide with a text box for them (not e.g. the cover).
+                if (!item.path("bullets").isEmpty() && !withBody.isEmpty() && !withBody.contains(index)) index = withBody.getFirst();
+                order.add(index);
+                rowCounts.add(item.path("rows").isEmpty() ? null : item.path("rows").size());
+            }
+            directPatchService.rebuild(original, copies, type, order, rowCounts);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> preview = objectMapper.convertValue(previewService.extract(copies, editJob.getFormat()), Map.class);
+            var allowed = TemplateEdit.slots(preview).keySet();
+            Map<String, String> changes = new java.util.LinkedHashMap<>();
+            Map<Integer, List<String>> bullets = new java.util.LinkedHashMap<>();
+            Map<String, String> pictureOf = new java.util.LinkedHashMap<>(); // copy's picture id → template's
+            for (int n = 0; n < order.size(); n++) {
+                var item = items.get(n);
+                String unit = type.equals("pptx") ? "slides/" + n : "blocks/" + n;
+                // The model writes the template page's ids; each copy takes them at its own index.
+                for (var c : item.path("changes")) {
+                    String id = UNIT.matcher(TemplateEdit.bare(c.path("id").asText())).replaceFirst(unit);
+                    if (allowed.contains(id)) changes.put(id, oneLine(withoutRole(c.path("text").asText())));
+                    else log.info("Edit job {}: slot {} is not on copy {}, skipped", editJob.getId(), c.path("id").asText(), n + 1);
+                }
+                var rows = item.path("rows");
+                for (int r = 0; r < rows.size(); r++)
+                    for (int col = 0; col < rows.get(r).size(); col++) {
+                        String id = unit + "/rows/" + r + "/" + col;
+                        if (allowed.contains(id)) changes.put(id, oneLine(rows.get(r).get(col).asText()));
+                    }
+                List<String> lines = new java.util.ArrayList<>();
+                item.path("bullets").forEach(b -> { if (!b.asText().isBlank()) lines.add(oneLine(b.asText())); });
+                if (type.equals("pptx") && !lines.isEmpty()) bullets.put(n, lines);
+                String template = "slides/" + order.get(n) + "/";
+                for (String id : imagePrompts.keySet())
+                    if (id.startsWith(template)) pictureOf.put(unit + id.substring(template.length() - 1), id);
+            }
+            log.info("Edit job {} rebuilds the template as pages {}", editJob.getId(), order);
+            directPatchService.applyPatch(copies, outputPath, type, TemplateEdit.apply(preview, changes));
+            for (var entry : bullets.entrySet()) directPatchService.fillSlideBody(outputPath, entry.getKey(), entry.getValue());
+            // One new picture per template picture, used on each of its copies.
+            Map<String, Path> made = newPictures(editJob, imagePrompts);
+            Map<String, Path> replacements = new java.util.LinkedHashMap<>();
+            pictureOf.forEach((copy, template) -> { if (made.containsKey(template)) replacements.put(copy, made.get(template)); });
+            directPatchService.replacePictures(outputPath, replacements);
+            return outputPath;
+        } catch (IllegalArgumentException e) {
+            java.nio.file.Files.deleteIfExists(outputPath);
+            throw new IllegalStateException(TEMPLATE_FAILED + e.getMessage(), e);
+        } finally {
+            java.nio.file.Files.deleteIfExists(copies);
+        }
+    }
+
+    /** Some models put the whole new document into one rebuild item, with changes for many template pages;
+     * left as is, they would all overwrite one page. Such an item becomes one copy per page it names. */
+    static com.fasterxml.jackson.databind.JsonNode splitPages(com.fasterxml.jackson.databind.JsonNode items) {
+        if (items.size() != 1) return items;
+        Map<String, com.fasterxml.jackson.databind.node.ArrayNode> pages = new java.util.LinkedHashMap<>();
+        var json = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance;
+        for (var change : items.get(0).path("changes")) {
+            var unit = UNIT.matcher(TemplateEdit.bare(change.path("id").asText()));
+            if (unit.find()) pages.computeIfAbsent(unit.group(), k -> json.arrayNode()).add(change);
+        }
+        if (pages.size() < 2) return items;
+        var split = json.arrayNode();
+        pages.forEach((unit, changes) -> {
+            var item = split.addObject().put("copyOf", unit);
+            item.set("changes", changes);
+            item.putArray("bullets");
+            item.putArray("rows");
+        });
+        return split;
     }
 
     /** 0-based slide/block index of "after": "slide 3" → 2, a slot id ("blocks/5/text" → 5); -1 (end) when blank. */
@@ -416,6 +541,11 @@ public class DocumentEditService {
         return made;
     }
 
+    /** Small models copy the listing's {h1}/{p} role hint into the text. */
+    static String withoutRole(String text) {
+        return text.replaceFirst("^\\{(h1|h2|h3|p|table)\\}\\s*", "");
+    }
+
     private static String oneLine(String text) {
         return text.replaceAll("\\s+", " ").strip();
     }
@@ -449,7 +579,16 @@ public class DocumentEditService {
 
     /** The document's full content as text (headings, paragraphs, tables, slides, notes) for use as a source. */
     public String sourceText(Job job) throws java.io.IOException {
-        return formatForEdit(previewService.extract(job), job.getFormat());
+        return readText(job, null);
+    }
+
+    /** A PDF (possibly a scan) is read by Docling when that is set up; everything else by our own extraction. */
+    private String readText(Job job, PreviewData content) throws java.io.IOException {
+        if (docling != null && job.getFormat() == OutputFormat.PDF && job.getFilePath() != null) {
+            var markdown = docling.markdown(Path.of(job.getFilePath()));
+            if (markdown.isPresent()) return markdown.get();
+        }
+        return formatForEdit(content != null ? content : previewService.extract(job), job.getFormat());
     }
 
     @SuppressWarnings("unchecked")

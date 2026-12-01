@@ -45,6 +45,16 @@ docker save onlyoffice/documentserver:10.0.0 -o onlyoffice.tar
 
 (`office-manipulator-app`, projenin klasör adından türetilen varsayılan imaj adıdır — `docker compose config --images` ile doğrulayabilirsiniz.)
 
+**OCR (isteğe bağlı):** taranmış PDF ve PNG/JPG kaynakları okumak için Docling imajını da hazırlayın (diskte ~7,8 GB; OCR modelleri imajın içindedir, çalışırken internet gerekmez):
+
+```bash
+docker pull ghcr.io/docling-project/docling-serve-cpu@sha256:c089657d220d6ad753f0213adc765d94b672b060121a015ce6936ae3e609c2b5
+docker tag ghcr.io/docling-project/docling-serve-cpu@sha256:c089657d220d6ad753f0213adc765d94b672b060121a015ce6936ae3e609c2b5 office-manipulator-docling:1.40.0
+docker save office-manipulator-docling:1.40.0 -o docling.tar
+```
+
+Hedef makinede `docker load -i docling.tar` çalıştırın (`baslat.sh` bunu kendisi yapar) ve `.env` içine iki satırı birlikte yazın: `COMPOSE_PROFILES=ocr` ve `DOCLING_URL=http://docling:5001`. Servis çalışırken yaklaşık 2 GB bellek kullanır; CPU'da sayfa başına birkaç saniye sürer. OCR dili Türkçe + İngilizcedir. Ayarlanmazsa PDF'ler eskisi gibi okunur, görsel yüklemeleri reddedilir.
+
 `app.tar`, `postgres.tar`, `onlyoffice.tar` dosyalarını, proje kaynak kodunun tamamıyla (veya en azından `docker-compose.yml`, `.env.example` dosyalarıyla) birlikte air-gapped ortama taşıyın (harici disk, USB vb.).
 
 ## 2. Air-gapped makinede kurulum
@@ -129,7 +139,7 @@ Tüm uçlar `app` servisi (varsayılan `http://localhost:8081`) üzerinden sunul
 ## 6. Doğrulama
 
 ```bash
-docker compose ps                                   # üç servis de healthy olmalı
+docker compose ps                                   # üç servis de healthy olmalı (OCR açıksa dört)
 curl -s http://localhost:8081/api/office/capabilities
 curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8081/office-plugin/plugins.js   # 200, yerelden
 curl -s -X POST http://localhost:8081/api/chat -H 'Content-Type: application/json' -d '{"message":"test"}'  # ANTHROPIC_API_KEY boşsa 503

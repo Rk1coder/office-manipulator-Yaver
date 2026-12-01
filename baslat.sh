@@ -30,14 +30,34 @@ for f in app.tar postgres.tar onlyoffice.tar; do
   [[ -f "$f" ]] || { echo "Gerekli imaj dosyası eksik: $f" >&2; exit 1; }
 done
 
+export COMPOSE_PROJECT_NAME=office-manipulator-teslim
+
+# Portlar başka bir uygulamadaysa açıkça söyle (kendi konteynerlerimizin tutması sorun değil).
+blocked=()
+for port in 8081 8082 5432; do
+  if command -v ss >/dev/null 2>&1 && ss -tlnH "sport = :$port" 2>/dev/null | grep -q . \
+     && ! docker ps --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" --format '{{.Ports}}' | grep -q ":$port->"; then
+    blocked+=("$port")
+  fi
+done
+if [[ ${#blocked[@]} -gt 0 ]]; then
+  echo "Şu portlar başka bir uygulama tarafından kullanılıyor: ${blocked[*]}" >&2
+  echo "O uygulamayı durdurup tekrar deneyin (bulmak için: sudo lsof -i :${blocked[0]})." >&2
+  exit 1
+fi
+
+# OCR (Docling) isteğe bağlıdır: yalnız .env içinde COMPOSE_PROFILES=ocr ise gerekir.
+ocr=
+if grep -qE '^COMPOSE_PROFILES=.*ocr' .env; then
+  ocr=1
+  [[ -f docling.tar ]] || { echo 'COMPOSE_PROFILES=ocr ayarlı ama docling.tar yok.' >&2; exit 1; }
+fi
+
 echo '[1/3] İmajlar yükleniyor (biraz sürebilir)...'
 docker load -i app.tar
 docker load -i postgres.tar
 docker load -i onlyoffice.tar
-
-# Dizin adından türeyen proje adıyla çakışmayı önlemek için sabit bir proje adı kullanıyoruz —
-# aynı Docker ortamında başka bir "office-manipulator" projesiyle port çakışması riskini azaltır.
-export COMPOSE_PROJECT_NAME=office-manipulator-teslim
+if [[ -n "$ocr" ]]; then docker load -i docling.tar; fi
 
 echo '[2/3] Yapılandırma kontrol ediliyor...'
 docker compose --env-file .env -f docker-compose.yml config --quiet
@@ -56,6 +76,11 @@ start_once() {
 
 echo '[3/3] Servisler başlatılıyor...'
 if ! start_once; then
+  if docker compose --env-file .env -f docker-compose.yml logs 2>&1 | grep -q 'password authentication failed'; then
+    echo 'Veritabanı şifresi eski kurulumla uyuşmuyor. .env içine eski DB_PASSWORD değerini yazın;' >&2
+    echo 'eski veriler gerekmiyorsa: docker compose -p office-manipulator-teslim down -v' >&2
+    exit 1
+  fi
   echo 'İlk deneme tam başlamadı, temizlenip tekrar deneniyor...' >&2
   docker compose --env-file .env -f docker-compose.yml down >/dev/null 2>&1 || true
   if ! start_once; then

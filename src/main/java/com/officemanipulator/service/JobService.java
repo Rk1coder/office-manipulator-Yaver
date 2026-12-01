@@ -47,6 +47,9 @@ public class JobService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.officemanipulator.config.LlmClientProvider llm;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.officemanipulator.preview.DoclingClient docling;
+
     @org.springframework.beans.factory.annotation.Autowired
     public JobService(
             JobRepository jobRepository,
@@ -93,10 +96,44 @@ public class JobService {
         return null;
     }
 
+    private static final long MAX_PICTURE_PIXELS = 50_000_000;
+
+    static byte[] pictureAsPdf(byte[] picture) {
+        try (var in = javax.imageio.ImageIO.createImageInputStream(new java.io.ByteArrayInputStream(picture));
+             var pdf = new org.apache.pdfbox.pdmodel.PDDocument(); var out = new java.io.ByteArrayOutputStream()) {
+            // Size is read from the header first: a tiny file can declare a picture too large to decode.
+            var readers = javax.imageio.ImageIO.getImageReaders(in);
+            if (!readers.hasNext()) throw new IllegalArgumentException("Görsel okunamadı.");
+            var reader = readers.next();
+            reader.setInput(in);
+            int width = reader.getWidth(0), height = reader.getHeight(0);
+            if ((long) width * height > MAX_PICTURE_PIXELS) throw new IllegalArgumentException("Görsel çok büyük (en fazla 50 megapiksel).");
+            var image = org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject.createFromByteArray(pdf, picture, "scan");
+            // Pixels are read as a 150 dpi scan; at 72 dpi OCR lost dots (İ → I).
+            float w = width * 72f / 150, h = height * 72f / 150;
+            var page = new org.apache.pdfbox.pdmodel.PDPage(new org.apache.pdfbox.pdmodel.common.PDRectangle(w, h));
+            pdf.addPage(page);
+            try (var content = new org.apache.pdfbox.pdmodel.PDPageContentStream(pdf, page)) {
+                content.drawImage(image, 0, 0, w, h);
+            }
+            pdf.save(out);
+            return out.toByteArray();
+        } catch (java.io.IOException e) {
+            throw new IllegalArgumentException("Görsel okunamadı.", e);
+        }
+    }
+
     /** Persists an uploaded file as a completed source job (status DONE), so it can be used as
      * the input to a chat-driven edit/conversion request ({@code DocumentEditService.createEditJob}). */
     @Transactional
     public Job importSourceDocument(String fileName, byte[] bytes) {
+        // A picture of a document becomes a one-page PDF, which Docling reads like any scan.
+        if (fileName != null && fileName.toLowerCase(Locale.ROOT).matches(".*\\.(png|jpe?g)")) {
+            if (docling == null || !docling.enabled())
+                throw new IllegalArgumentException("Görsel belgeler için OCR (Docling) etkin olmalı: DOCLING_URL ayarlayın.");
+            bytes = pictureAsPdf(bytes);
+            fileName = fileName.substring(0, fileName.lastIndexOf('.')) + ".pdf";
+        }
         OutputFormat format = detectImportFormat(fileName);
         if (format == null)
             throw new IllegalArgumentException("Desteklenmeyen belge türü: " + IMPORTABLE_SOURCE_FORMATS);

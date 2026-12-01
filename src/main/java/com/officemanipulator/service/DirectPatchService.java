@@ -77,6 +77,27 @@ public class DirectPatchService {
             if ((oldSlides.get(i).get("table") != null) != (newSlides.get(i).get("table") != null)) return false;
             if (oldSlides.get(i).get("table") != null && !sameShape((List<List<String>>) oldSlides.get(i).get("table"),
                     (List<List<String>>) newSlides.get(i).get("table"))) return false;
+            if (!sameCharts((List<Map<String, Object>>) oldSlides.get(i).get("charts"), (List<Map<String, Object>>) newSlides.get(i).get("charts"))) return false;
+        }
+        return true;
+    }
+
+    /** Same number of charts, categories, series and values, all text. */
+    @SuppressWarnings("unchecked")
+    private boolean sameCharts(List<Map<String, Object>> a, List<Map<String, Object>> b) {
+        if (a == null || b == null) return a == b;
+        if (a.size() != b.size()) return false;
+        for (int c = 0; c < a.size(); c++) {
+            var oldSeries = (List<Map<String, Object>>) a.get(c).get("series");
+            var newSeries = (List<Map<String, Object>>) b.get(c).get("series");
+            List<?> oldCategories = (List<?>) a.get(c).get("categories"), newCategories = (List<?>) b.get(c).get("categories");
+            if (newSeries == null || newCategories == null || oldSeries.size() != newSeries.size() || oldCategories.size() != newCategories.size()
+                    || newCategories.stream().anyMatch(v -> !(v instanceof String))) return false;
+            for (int s = 0; s < oldSeries.size(); s++) {
+                List<?> oldValues = (List<?>) oldSeries.get(s).get("values"), newValues = (List<?>) newSeries.get(s).get("values");
+                if (!(newSeries.get(s).get("title") instanceof String) || newValues == null || oldValues.size() != newValues.size()
+                        || newValues.stream().anyMatch(v -> !(v instanceof String))) return false;
+            }
         }
         return true;
     }
@@ -225,6 +246,17 @@ public class DirectPatchService {
                 String newNotes = String.valueOf(newSlide.getOrDefault("notes", ""));
 
                 XSLFSlide slide = slides.get(i);
+                var newCharts = (List<Map<String, Object>>) newSlide.get("charts");
+                if (newCharts != null) {
+                    int c = 0;
+                    for (XSLFShape shape : slide.getShapes())
+                        if (shape instanceof XSLFGraphicFrame frame && frame.hasChart()) {
+                            var old = com.officemanipulator.preview.ChartData.read(frame.getChart());
+                            if (old == null) continue; // unreadable charts are not in the preview either
+                            var wanted = newCharts.get(c++);
+                            if (!old.equals(wanted)) com.officemanipulator.preview.ChartData.write(frame.getChart(), wanted);
+                        }
+                }
                 List<List<String>> tableRows = (List<List<String>>) newSlide.get("table");
                 int tableRowIndex = 0;
                 if (tableRows != null) {
@@ -413,6 +445,192 @@ public class DirectPatchService {
             writer.dispose();
         }
         return pptx.addPicture(out.toByteArray(), org.apache.poi.sl.usermodel.PictureData.PictureType.JPEG);
+    }
+
+    /**
+     * Rebuilds {@code original} into {@code output} from copies of its own units, in {@code order} (0-based
+     * template slide / block indices; repeats allowed, unlisted units dropped). Everything a unit carries
+     * comes along — design, pictures, charts, numbering — so new content keeps the template's look whatever
+     * its length. For a DOCX table, {@code rowCounts} (same length as order, null = keep) sets its row count:
+     * extra rows copy the last one. The copies still hold the template's text; the caller patches it.
+     */
+    public void rebuild(Path original, Path output, String type, List<Integer> order, List<Integer> rowCounts) throws IOException {
+        if (order.isEmpty()) throw new IllegalArgumentException("Yeni belge için en az bir sayfa gerekir.");
+        Files.createDirectories(output.toAbsolutePath().getParent());
+        switch (type) {
+            case "pptx" -> rebuildSlides(original, output, order);
+            case "docx" -> rebuildDocx(original, output, order, rowCounts);
+            default -> throw new IllegalArgumentException("Bu biçim şablondan yeniden kurulamıyor: " + type);
+        }
+    }
+
+    private void rebuildSlides(Path original, Path output, List<Integer> order) throws IOException {
+        try (var deck = new XMLSlideShow(Files.newInputStream(original))) {
+            List<XSLFSlide> originals = List.copyOf(deck.getSlides());
+            for (int index : order) {
+                if (index < 0 || index >= originals.size()) throw new IllegalArgumentException("Böyle bir slayt yok: " + (index + 1));
+                copySlide(deck, originals.get(index));
+            }
+            for (XSLFSlide slide : originals) deck.removeSlide(deck.getSlides().indexOf(slide));
+            try (OutputStream os = Files.newOutputStream(output)) { deck.write(os); }
+        }
+    }
+
+    /**
+     * Copies a slide at the package level: its XML, and relationships to the same pictures, media and
+     * embedded objects, while each chart gets its own byte-for-byte copy (so it can take new data). POI's
+     * importContent is not used: it reloads and re-saves chart workbooks and fails on some real files.
+     */
+    private static void copySlide(XMLSlideShow deck, XSLFSlide source) throws IOException {
+        XSLFSlide copy = deck.createSlide(source.getSlideLayout());
+        var from = source.getPackagePart();
+        var to = copy.getPackagePart();
+        Map<String, String> ids = new java.util.HashMap<>();
+        try {
+            int n = 0;
+            for (var rel : from.getRelationships()) {
+                String type = rel.getRelationshipType();
+                if (type.equals(XSLFRelation.SLIDE_LAYOUT.getRelation()) || type.equals(XSLFRelation.NOTES.getRelation())) continue;
+                String id = "rIdT" + (++n); // fresh ids: the copy's own layout relationship already took one
+                ids.put(rel.getId(), id);
+                if (rel.getTargetMode() == org.apache.poi.openxml4j.opc.TargetMode.EXTERNAL) {
+                    to.addExternalRelationship(rel.getTargetURI().toString(), type, id);
+                    continue;
+                }
+                var target = from.getRelatedPart(rel);
+                if (type.equals(XSLFRelation.CHART.getRelation())) target = copyPart(deck.getPackage(), target);
+                to.addRelationship(target.getPartName(), org.apache.poi.openxml4j.opc.TargetMode.INTERNAL, type, id);
+            }
+        } catch (org.apache.poi.openxml4j.exceptions.InvalidFormatException e) {
+            throw new IOException("Slayt kopyalanamadı: " + e.getMessage(), e);
+        }
+        copy.getXmlObject().set(source.getXmlObject());
+        try (var cursor = copy.getXmlObject().newCursor()) {
+            while (cursor.hasNextToken()) {
+                if (!cursor.toNextToken().isAttr()) continue;
+                if (!"http://schemas.openxmlformats.org/officeDocument/2006/relationships".equals(cursor.getName().getNamespaceURI())) continue;
+                String renamed = ids.get(cursor.getTextValue());
+                if (renamed != null) cursor.setTextValue(renamed);
+            }
+        }
+    }
+
+    /** A copy of {@code part} and, recursively, the parts it owns (a chart's workbook, style, colors) under unused names. */
+    private static org.apache.poi.openxml4j.opc.PackagePart copyPart(org.apache.poi.openxml4j.opc.OPCPackage pkg,
+            org.apache.poi.openxml4j.opc.PackagePart part) throws org.apache.poi.openxml4j.exceptions.InvalidFormatException, IOException {
+        String name = part.getPartName().getName();
+        int dot = name.lastIndexOf('.');
+        String template = name.substring(0, dot).replaceAll("\\d+$", "") + "#" + name.substring(dot);
+        var copyName = org.apache.poi.openxml4j.opc.PackagingURIHelper.createPartName(template.replace("#", String.valueOf(pkg.getUnusedPartIndex(template))));
+        var copy = pkg.createPart(copyName, part.getContentType());
+        try (var in = part.getInputStream(); var out = copy.getOutputStream()) { in.transferTo(out); }
+        for (var rel : part.getRelationships()) {
+            if (rel.getTargetMode() == org.apache.poi.openxml4j.opc.TargetMode.EXTERNAL)
+                copy.addExternalRelationship(rel.getTargetURI().toString(), rel.getRelationshipType(), rel.getId());
+            else
+                copy.addRelationship(copyPart(pkg, part.getRelatedPart(rel)).getPartName(),
+                        org.apache.poi.openxml4j.opc.TargetMode.INTERNAL, rel.getRelationshipType(), rel.getId());
+        }
+        return copy;
+    }
+
+    /**
+     * Body elements with no text (spacing, a picture-only paragraph) travel with the block after them,
+     * so a cover picture stays above its title. Elements after the last block stay at the end.
+     */
+    private void rebuildDocx(Path original, Path output, List<Integer> order, List<Integer> rowCounts) throws IOException {
+        try (XWPFDocument doc = new XWPFDocument(Files.newInputStream(original))) {
+            List<List<org.apache.xmlbeans.XmlObject>> units = new java.util.ArrayList<>();
+            List<org.apache.xmlbeans.XmlObject> pending = new java.util.ArrayList<>();
+            List<org.apache.xmlbeans.XmlObject> all = new java.util.ArrayList<>();
+            for (IBodyElement el : doc.getBodyElements()) {
+                org.apache.xmlbeans.XmlObject xml = el instanceof XWPFParagraph p ? p.getCTP()
+                        : el instanceof XWPFTable t ? t.getCTTbl() : null;
+                if (xml == null) continue; // content controls etc. stay where they are
+                pending.add(xml);
+                all.add(xml);
+                // Same rule as PreviewService.extractDocx: a block is a paragraph with text or a table with rows.
+                boolean block = el instanceof XWPFParagraph p ? !p.getText().trim().isEmpty() : !((XWPFTable) el).getRows().isEmpty();
+                if (block) { units.add(pending); pending = new java.util.ArrayList<>(); }
+            }
+            var body = doc.getDocument().getBody();
+            try (var end = body.newCursor()) {
+                // New content goes before the final section properties (page size, margins, header links).
+                if (body.isSetSectPr()) { end.toChild(new javax.xml.namespace.QName(
+                        "http://schemas.openxmlformats.org/wordprocessingml/2006/main", "sectPr")); }
+                else end.toEndToken();
+                java.util.Set<Integer> used = new java.util.HashSet<>();
+                for (int i = 0; i < order.size(); i++) {
+                    int index = order.get(i);
+                    if (index < 0 || index >= units.size()) throw new IllegalArgumentException("Böyle bir blok yok: " + index);
+                    boolean again = !used.add(index);
+                    for (var xml : units.get(index)) {
+                        try (var from = xml.newCursor()) { from.copyXml(end); }
+                    }
+                    try (var last = end.newCursor()) {
+                        last.toPrevSibling(); // the copy of the unit's block itself
+                        var copied = last.getObject();
+                        if (copied instanceof org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTbl table
+                                && rowCounts != null && rowCounts.get(i) != null) resizeRows(table, rowCounts.get(i));
+                        // A unit used twice would repeat bookmark ids, which Word reports as damaged content.
+                        if (again) removeBookmarks(units.get(index).size(), last);
+                    }
+                }
+                for (var xml : pending) {
+                    try (var from = xml.newCursor()) { from.copyXml(end); }
+                }
+            }
+            for (var xml : all) {
+                try (var cursor = xml.newCursor()) { cursor.removeXml(); }
+            }
+            try (OutputStream os = Files.newOutputStream(output)) { doc.write(os); }
+        }
+    }
+
+    private static void resizeRows(org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTbl table, int rows) {
+        if (rows < 1) throw new IllegalArgumentException("Tabloda en az bir satır olmalı.");
+        while (table.sizeOfTrArray() > rows) table.removeTr(table.sizeOfTrArray() - 1);
+        while (table.sizeOfTrArray() < rows) {
+            try (var last = table.getTrArray(table.sizeOfTrArray() - 1).newCursor(); var after = table.getTrArray(table.sizeOfTrArray() - 1).newCursor()) {
+                after.toEndToken();
+                after.toNextToken(); // just after the last row
+                last.copyXml(after);
+            }
+        }
+    }
+
+    /** Removes bookmark starts/ends from the {@code count} elements ending at {@code last}. */
+    private static void removeBookmarks(int count, org.apache.xmlbeans.XmlCursor last) {
+        try (var element = last.newCursor()) {
+            for (int k = 0; k < count; k++) {
+                var xml = element.getObject();
+                for (String name : new String[]{"bookmarkStart", "bookmarkEnd"})
+                    for (var mark : xml.selectPath("declare namespace w='http://schemas.openxmlformats.org/wordprocessingml/2006/main' .//w:" + name))
+                        try (var c = mark.newCursor()) { c.removeXml(); }
+                if (!element.toPrevSibling()) break;
+            }
+        }
+    }
+
+    /** 0-based indices of the slides that have a main text box for bullet lines. */
+    public List<Integer> slidesWithBody(Path file) throws IOException {
+        try (var pptx = new XMLSlideShow(Files.newInputStream(file))) {
+            List<Integer> found = new java.util.ArrayList<>();
+            for (int i = 0; i < pptx.getSlides().size(); i++) if (titleAndBody(pptx.getSlides().get(i)) != null) found.add(i);
+            return found;
+        }
+    }
+
+    /** Replaces the lines of the main text box of slide {@code index} (bullet style kept), e.g. when a copied slide needs more or fewer bullets. */
+    public void fillSlideBody(Path file, int index, List<String> lines) throws IOException {
+        XMLSlideShow pptx;
+        try (var in = Files.newInputStream(file)) { pptx = new XMLSlideShow(in); }
+        try (pptx) {
+            var parts = titleAndBody(pptx.getSlides().get(index));
+            if (parts == null) throw new IllegalArgumentException("Slaytta madde yazılacak metin kutusu yok: " + (index + 1));
+            fillLines(parts[1], lines);
+            try (OutputStream os = Files.newOutputStream(file)) { pptx.write(os); }
+        }
     }
 
     /** A page the template edit adds: a heading plus bullet lines, placed after slide/block {@code after} (0-based) or, when -1, at the end. */

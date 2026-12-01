@@ -93,8 +93,15 @@ public class OpenAiCompatibleLlmClient extends OpenAiLlmClient {
         if (forced == null) return send(selection, request, false);
         // Ollama/LM Studio ignore a named tool_choice; saying it in the prompt makes them call it.
         String rule = "You must respond ONLY by calling the function `" + forced + "`. Never answer in plain text.";
-        Response response = asForcedCall(send(selection, withRule(request, rule), false), forced);
-        if (!response.toolCalls().isEmpty() || (response.text() != null && !response.text().isBlank())) return response;
+        Response response;
+        try {
+            response = asForcedCall(send(selection, withRule(request, rule), false), forced);
+            if (!response.toolCalls().isEmpty() || (response.text() != null && !response.text().isBlank())) return response;
+        } catch (IllegalStateException e) {
+            // A gateway that can't parse the model's tool call answers 502 (NanoGPT with gpt-oss on large arguments).
+            if (e.getMessage() == null || !e.getMessage().contains("malformed tool call")) throw e;
+            response = new Response(null, java.util.List.of(), 0, 0);
+        }
         // Ollama drops a tool call its parser can't read and returns nothing at all (seen with
         // qwen2.5:7b); one retry without tools, in JSON mode, gets the same arguments as text.
         Tool tool = request.tools().stream().filter(t -> t.name().equals(forced)).findFirst().orElse(null);

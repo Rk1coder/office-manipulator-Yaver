@@ -29,6 +29,9 @@ springdoc:
   paths-to-match: /api/**, /health
 
 app:
+  # Optional OCR/layout service (docling-serve) for PDF and picture sources; blank = built-in text extraction.
+  docling:
+    url: ${DOCLING_URL:}
   # API service mode: comma-separated keys (>= 24 chars each). Blank = local tool (localhost only, no key).
   api:
     keys: ${YAVER_API_KEYS:}
