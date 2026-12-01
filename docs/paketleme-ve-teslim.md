@@ -4,14 +4,15 @@ Bu doküman, teslim paketini **hazırlayan** kişi içindir (siz). Teslim alına
 
 ## 1. Paket içeriği
 
-İnternetsiz hedefe taşınacak klasörde şu 8 dosya bulunur:
+İnternetsiz hedefe taşınacak klasörde şu dosyalar bulunur:
 
 | Dosya | İçerik | Boyut (yaklaşık) |
 |---|---|---|
 | `app.tar` | Uygulamanın Docker imajı (`office-manipulator-app:latest`) | ~250 MB |
 | `postgres.tar` | PostgreSQL 16 imajı | ~115 MB |
 | `onlyoffice.tar` | ONLYOFFICE Document Server 10.0.0 imajı | ~920 MB |
-| `docker-compose.yml` | Üç servisi tanımlayan Compose dosyası | — |
+| `docling.tar` *(opsiyonel, OCR)* | Docling imajı; hazırlama adımları [air-gapped-deployment.md](air-gapped-deployment.md) içinde | birkaç GB |
+| `docker-compose.yml` | Servisleri tanımlayan Compose dosyası | — |
 | `.env` | Doldurulmuş ortam değişkenleri (parolalar dahil) | — |
 | `baslat.sh` | Tek komutla kurulum/başlatma betiği | — |
 | `durdur.sh` | Durdurma betiği | — |
@@ -43,6 +44,7 @@ docker save onlyoffice/documentserver:10.0.0 -o onlyoffice.tar
 # 4) Teslim klasörünü oluştur
 mkdir -p ~/office-manipulator-teslim
 cp app.tar postgres.tar onlyoffice.tar docker-compose.yml .env README.md baslat.sh durdur.sh ~/office-manipulator-teslim/
+# Teslim klasöründeki .env içinde API anahtarı OLMAMALI: yalnız DB_PASSWORD, OFFICE_JWT_SECRET (ve OCR satırları).
 
 # 5) (opsiyonel) Kaynak kod arşivi
 tar -czf ~/office-manipulator-teslim/kaynak-kod.tar.gz \
@@ -66,7 +68,7 @@ Kaynak kodu da güncellemek isterseniz 5. adımı tekrarlayın.
 `baslat.sh`:
 1. Docker'ın kurulu ve çalışır olduğunu kontrol eder.
 2. `.env` içinde `DB_PASSWORD`/`OFFICE_JWT_SECRET` doldurulmuş mu diye bakar (boş veya `changeme` ise başlamadan durur).
-3. Üç `.tar` dosyasının var olduğunu doğrular, `docker load` ile yükler.
+3. Üç `.tar` dosyasının (`.env` içinde `COMPOSE_PROFILES=ocr` ise ayrıca `docling.tar`) var olduğunu doğrular, `docker load` ile yükler.
 4. **`COMPOSE_PROJECT_NAME=office-manipulator-teslim` ortam değişkenini sabitler.** Bu kritik: proje adını klasör adından türetmek yerine sabit bir isim kullanmak, aynı makinede başka bir Docker Compose projesiyle (ör. aynı dizin adını paylaşan farklı bir kopya) çakışmayı önler.
 5. `docker compose ... up -d --no-build --pull never --wait --wait-timeout 600` ile servisleri başlatır ve **sağlıklı** duruma geçmelerini bekler (`--wait` bayrağı sayesinde betik, servisler gerçekten hazır olmadan "başladı" demez).
 6. Başarısız olursa hangi komutlarla (`docker compose -p office-manipulator-teslim logs`) inceleneceğini yazdırır.

@@ -477,11 +477,35 @@ public final class SystemPrompts {
               a title, a bullet stays a bullet, similar length) so the layout still fits. No slot may still
               talk about the old topic. Never invent numbers, percentages or dates for the new topic:
               rewrite such sentences without a figure unless the instruction gives one.
-            - Set radical=true and return NO changes, newPages or images when the instruction needs anything
-              else slots cannot express: removing sections, paragraphs, slides, rows or columns; adding single
-              paragraphs, rows or columns; reordering; splitting or merging; changing layout, format or design. Explain
-              why in reason. Rewording, shortening, fixing, translating or updating values inside existing
-              slots is NOT radical, even across the whole document.
+            - rebuild: the WHOLE new document as an ordered list of copies of the template's own pages, for
+              when slides/blocks must be removed, repeated or reordered, or when the document is used as a
+              TEMPLATE for new content ("use this as a template for X", "make a presentation about X with
+              this design", "make it 10 slides"). Using the document as a template or asking for a given
+              slide count ALWAYS means rebuild (not changes/newPages): list every page of the result,
+              exactly as many as asked, and write each page's every slot — no page may keep the old
+              topic, including the agenda, table and closing pages. Each item:
+              {copyOf, changes, bullets, rows}. copyOf names the template page to copy: "slide N" (N from
+              the "--- SLIDE N ---" headings) or, in a Word document, the block's slot id ("blocks/5/text",
+              "blocks/7/rows/0/0" → that block). A page may be copied any number of times; pages left out
+              are dropped. Pick the page whose role fits (cover → cover, chart slide → data, table → table,
+              {h1}/{h2} heading → heading, {p} → paragraph), keeping the template's opening and closing
+              pages. Copy a chart or table slide only for content that has data for it, and then rewrite
+              the whole chart/table; for text-only content copy a slide without one. Every page of the
+              result is its own item — never put several pages into one item. changes uses the TEMPLATE page's own slot ids ("slides/2/title" for a copy of slide 3,
+              "blocks/5/text") — each copy gets its own text that way. In a copy, rewrite EVERY text slot
+              for the new content, chart slots too (categories, series titles, values — values must be
+              numbers); a slot you leave out keeps the template's text. bullets (presentations): when not
+              [], replaces all lines of the slide's main text box with these lines, any count (3-6 short
+              lines suit most slides); only on a slide without "(no bullet box)". rows (Word tables): when not [], the table's full new content, row
+              by row (first row = header), with the template's column count; the table grows or shrinks to
+              it. Otherwise bullets/rows are []. With rebuild, return top-level changes and newPages as [];
+              images ids are the template's picture ids and apply to every copy of that page. Return
+              rebuild as [] when the edit fits in the existing pages.
+            - Set radical=true and return nothing else ONLY when the instruction asks for a different file
+              format or explicitly for a NEW design/look instead of this one. Never call an edit radical
+              because pages must be added, removed, reordered or the topic changes: use changes, newPages
+              or rebuild. Changing colors, fonts or layout of the template is the only design change that
+              is radical.
             - reason: one short sentence on what you changed or why it is radical, in the user's language.
             """;
 

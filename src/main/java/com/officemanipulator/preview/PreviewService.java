@@ -26,17 +26,20 @@ public class PreviewService {
         if (job.getFilePath() == null) return null;
         Path path = Paths.get(job.getFilePath());
         if (!Files.exists(path)) return null;
+        return extract(path, job.getFormat());
+    }
 
-        return switch (job.getFormat()) {
+    public PreviewData extract(Path path, com.officemanipulator.domain.OutputFormat format) throws IOException {
+        return switch (format) {
             case PPTX -> extractPptx(path);
             case DOCX -> extractDocx(path);
             case PDF  -> extractPdf(path);
-            case CSV, XLSX -> extractCsv(path, job.getFormat());
+            case CSV, XLSX -> extractCsv(path, format);
             case ODT -> extractOdt(path);
             case ODS -> extractOds(path);
             case ODP -> extractOdp(path);
             case DOC -> extractDoc(path);
-            case TXT, MD, JSON, XML -> extractPlainText(path, job.getFormat());
+            case TXT, MD, JSON, XML -> extractPlainText(path, format);
             case ODB -> new PreviewData("unsupported", null, null, List.of("Bu format için önizleme desteklenmiyor."), null);
         };
     }
@@ -156,6 +159,8 @@ public class PreviewService {
                 s.put("title", title != null ? title : "");
                 s.put("bullets", bullets);
                 if (!tableRows.isEmpty()) s.put("table", tableRows);
+                List<Map<String, Object>> charts = charts(slide);
+                if (!charts.isEmpty()) s.put("charts", charts);
                 String notes = "";
                 if (slide.getNotes() != null) {
                     StringBuilder nb = new StringBuilder();
@@ -170,6 +175,17 @@ public class PreviewService {
             }
             return new PreviewData("pptx", slides, null, null, null);
         }
+    }
+
+    /** Data of the slide's readable charts, in shape order; DirectPatchService writes them back in the same order. */
+    public static List<Map<String, Object>> charts(XSLFSlide slide) {
+        List<Map<String, Object>> charts = new ArrayList<>();
+        for (XSLFShape shape : slide.getShapes())
+            if (shape instanceof XSLFGraphicFrame frame && frame.hasChart()) {
+                Map<String, Object> data = ChartData.read(frame.getChart());
+                if (data != null) charts.add(data);
+            }
+        return charts;
     }
 
     private PreviewData extractDocx(Path path) throws IOException {

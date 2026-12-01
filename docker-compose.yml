@@ -40,6 +40,22 @@ services:
     restart: unless-stopped
     stop_grace_period: 60s
 
+  # Optional OCR for scanned PDFs and pictures (about 8 GB, 2 GB RAM; models are inside the image, no internet).
+  # Starts only with the "ocr" profile: in .env set COMPOSE_PROFILES=ocr and DOCLING_URL=http://docling:5001
+  docling:
+    # A local tag (see docs/air-gapped-deployment.md) so docker save/load keeps the reference.
+    image: office-manipulator-docling:1.40.0
+    profiles: ["ocr"]
+    environment:
+      # The default (120 s) is too short for a long scan on CPU.
+      DOCLING_SERVE_MAX_SYNC_WAIT: "600"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
   app:
     build: .
     # Explicit name so `docker save`/`docker load` and the delivery scripts can rely on a fixed
@@ -83,6 +99,7 @@ services:
       IMAGE_PRICE_PER_IMAGE: ${IMAGE_PRICE_PER_IMAGE:-0}
       GEMINI_INPUT_PRICE_PER_MILLION: ${GEMINI_INPUT_PRICE_PER_MILLION:-0}
       GEMINI_OUTPUT_PRICE_PER_MILLION: ${GEMINI_OUTPUT_PRICE_PER_MILLION:-0}
+      DOCLING_URL: ${DOCLING_URL:-}
       OFFICE_ENABLED: "true"
       OFFICE_JWT_SECRET: ${OFFICE_JWT_SECRET:?Set OFFICE_JWT_SECRET in .env}
       OFFICE_PUBLIC_URL: ${OFFICE_PUBLIC_URL:-http://localhost:8082}

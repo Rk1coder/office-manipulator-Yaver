@@ -22,6 +22,9 @@ spring:
     locations: classpath:db/migration
 
 app:
+  # Optional OCR/layout service (docling-serve) for PDF and picture sources; blank = built-in text extraction.
+  docling:
+    url: ${DOCLING_URL:}
   sandbox:
     preflight: ${SANDBOX_PREFLIGHT:false}
   agent:

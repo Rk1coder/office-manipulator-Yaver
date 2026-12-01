@@ -259,14 +259,15 @@ java -jar target/office-manipulator-1.0.0-SNAPSHOT.jar
 Uygulama http://localhost:8090 adresinde açılır. Veritabanı şeması ilk açılışta Flyway ile kurulur.
 
 **Testler:**
-- `mvn -B test` yaklaşık 190 birim/entegrasyon testi çalıştırır ve yapay zekâ çağırmaz.
+- `mvn -B test` yaklaşık 220 birim/entegrasyon testi çalıştırır ve yapay zekâ çağırmaz.
 - Gerçek modellerle uçtan uca karşılaştırma için `scripts/benchmark.py` kullanın (bkz. [Yeniden çalıştırma](#yeniden-çalıştırma)).
 
 **Bu sürümde yapılan ve test edilenler:**
 - **OpenAI-uyumlu sağlayıcı:** vLLM, Ollama ve NanoGPT ile gerçek sunucuda denendi. Sunucu adresi Ayarlar'dan girilebiliyor.
 - **Şablonu koruyan AI düzenleme:**
   - Küçük değişiklik yalnızca ilgili metni değiştirir; stiller ve şablon korunur (`editMode=TEMPLATE`).
-  - Bölüm ekleme gibi yapısal bir değişiklik yeni belge üretir (`NEW_DOCUMENT`); önceki sürüm geçmişte kalır.
+  - Belge **şablon olarak** kullanılabilir ("bu sunumu şablon olarak kullan, X konusunda 8 slayt"): sayfalar şablonun kendi sayfalarından kopyalanır; tasarım, logo, grafik ve tablo stili korunur. Grafik etiketleri ve değerleri de yazılabilir.
+  - Yeni belge (`NEW_DOCUMENT`) yalnızca farklı biçim ya da açıkça yeni tasarım istendiğinde üretilir. Model şablon düzenlemesini 3 denemede veremezse iş hata ile biter; belge sessizce yeniden tasarlanmaz.
 - **Birden çok belgeden bilgi kaybı olmadan tek belge:**
   - Kaynaklardaki tarih, isim ve tutarlar kontrol edilir; eksik kalırsa bir kez yeniden yazdırılır.
   - Stok, adet ve bütçe sütunları ile kategori bazında toplamlar uygulama tarafından hesaplanıp modele verilir.
@@ -274,6 +275,7 @@ Uygulama http://localhost:8090 adresinde açılır. Veritabanı şeması ilk aç
   - Hata mesajları anlaşılır hâle getirildi.
   - Fiyatı tanımsız modellerde maliyet artık "ücret hesaplanmadı" olarak görünüyor.
   - Biten işler kenar çubuğunda kalıyor.
+- **OCR (isteğe bağlı, Docling):** taranmış PDF ve PNG/JPG kaynaklar Türkçe + İngilizce okunur. `.env` içinde `COMPOSE_PROFILES=ocr` ve `DOCLING_URL=http://docling:5001`; imaj hazırlığı için [docs/air-gapped-deployment.md](docs/air-gapped-deployment.md).
 - **Görsel üretimi:** `/images/generations` uç noktası destekleniyor; görsel başına ücretlendirme yapılıyor.
 - **Model karşılaştırması:** 10 metin ve 7 görsel model ölçüldü.
 
@@ -293,6 +295,7 @@ Uygulama http://localhost:8090 adresinde açılır. Veritabanı şeması ilk aç
 | `PRESENTATION_REVIEW_ROUNDS` | Sunumlarda görsel inceleme ve düzeltme turu sayısı | Varsayılan `2`; `0` kapatır (her tur bir inceleme + bir yeniden üretim çağrısı demektir) |
 | `PRESENTATION_REVIEW_MODEL` | Slayt incelemesini yapan ayrı görsel model (aynı sağlayıcı ve anahtar) | Boş = üretici model inceler. Görsel okuyamayan üreticiyle (örn. `openai/gpt-oss-120b`) bir görsel model verin, örn. `google/gemma-4-31b-it`; üretici düzeltmeleri yalnızca metin olarak alır |
 | `PRESENTATION_REVIEW_INPUT_PRICE_PER_MILLION` / `..._OUTPUT_...` | İnceleme modelinin 1M token fiyatı (USD) | Barındırılan servislerde girin, yoksa harcama bütçeye yansımaz; yerel modelde `0` |
+| `COMPOSE_PROFILES`, `DOCLING_URL` | Taranmış PDF ve görsel belgeler için OCR (Docling, Türkçe + İngilizce) | OCR için ikisini birlikte yazın: `ocr` ve `http://docling:5001` (pakette `docling.tar` gerekir). Boş = OCR kapalı |
 | `FILE_TTL_HOURS` | Üretilen/yüklenen dosyaların ne kadar süre saklanacağı | Varsayılan `72` (saat); ihtiyaca göre değiştirebilirsiniz |
 | `BUDGET_LIMIT_USD` | AI çağrıları için bütçe tavanı | AI kapalıyken etkisizdir, değiştirmenize gerek yok |
 | `GEMINI_ENABLED`, `GEMINI_IMAGE_MODEL`, `GEMINI_INPUT/OUTPUT_PRICE_PER_MILLION` | Opsiyonel AI görsel üretimi (`GEMINI_API_KEY`'i kullanır; fiyat girilmeden çalışmaz) | `false` bırakın |

@@ -120,16 +120,23 @@ public class ToolRegistry {
         Map<String, Object> image = Map.of("type", "object",
                 "properties", Map.of("id", Map.of("type", "string"), "prompt", Map.of("type", "string")),
                 "required", List.of("id", "prompt"), "additionalProperties", false);
+        Map<String, Object> copy = Map.of("type", "object",
+                "properties", Map.of("copyOf", Map.of("type", "string"),
+                        "changes", Map.of("type", "array", "items", change),
+                        "bullets", Map.of("type", "array", "items", Map.of("type", "string")),
+                        "rows", Map.of("type", "array", "items", Map.of("type", "array", "items", Map.of("type", "string")))),
+                "required", List.of("copyOf", "changes", "bullets", "rows"), "additionalProperties", false);
         Map<String, Object> properties = Map.of(
                 "radical", Map.of("type", "boolean"),
                 "reason", Map.of("type", "string"),
                 "changes", Map.of("type", "array", "items", change),
                 "newPages", Map.of("type", "array", "items", page),
+                "rebuild", Map.of("type", "array", "items", copy),
                 "images", Map.of("type", "array", "items", image));
         var builder = Tool.InputSchema.Properties.builder();
         properties.forEach((key, value) -> builder.putAdditionalProperty(key, JsonValue.from(value)));
         return toLlm(Tool.builder().name("submit_template_edit")
-                .description("Submit the changed text slots (id + full new text), new pages to add, pictures to replace (id + image prompt), or radical=true with nothing else when the edit needs other structural changes.")
+                .description("Submit the changed text slots (id + full new text), new pages to add, or the whole new page list built from copies of the template's own pages (rebuild), pictures to replace (id + image prompt), or radical=true with nothing else only for a different format or an explicitly requested new design.")
                 .strict(true)
                 .inputSchema(Tool.InputSchema.builder().properties(builder.build()).required(List.copyOf(properties.keySet()))
                         .putAdditionalProperty("additionalProperties", JsonValue.from(false)).build())

@@ -181,7 +181,7 @@ class AuditRegressionTest {
   editService(r,o).processEditAsync(edit.getId(),original.getId());
   assertEquals(JobStatus.DONE,edit.getStatus(),edit.getError());
   assertEquals("TEMPLATE",edit.getEditMode());
-  assertTrue(slots.getFirst().contains("[blocks/0/text] Eski başlık"));
+  assertTrue(slots.getFirst().contains("[blocks/0/text] {p} Eski başlık"));
   verify(o,never()).runEdit(any(),anyString());
   assertArrayEquals(originalBytes,Files.readAllBytes(in),"original file must stay untouched");
   try(XWPFDocument d=new XWPFDocument(Files.newInputStream(Path.of(edit.getFilePath())))){
@@ -191,18 +191,29 @@ class AuditRegressionTest {
    assertEquals("Gövde metni",d.getParagraphs().get(1).getText());
   }
  }
- @Test void radicalOrUnwritableAiEditMustMakeANewDocument() throws Exception {
-  for(String answer:List.of("{\"radical\":true,\"reason\":\"yeni bölüm\",\"changes\":[]}",
+ @Test void onlyAnExplicitRadicalAnswerMakesANewDocument() throws Exception {
+  Path in=styledDocx();
+  Job original=fileJob(in,OutputFormat.DOCX);Job edit=fileJob(tmp.resolve("unused.docx"),OutputFormat.DOCX);edit.setStatus(JobStatus.PENDING);
+  JobRepository r=repo(original);when(r.findById(edit.getId())).thenReturn(Optional.of(edit));
+  ClaudeOrchestrator o=mock(ClaudeOrchestrator.class);
+  when(o.runTemplateEdit(eq(edit),anyString())).thenReturn(new OrchestratorDocumentEditResult("{\"radical\":true,\"reason\":\"yeni tasarım\",\"changes\":[]}",0,0,BigDecimal.ZERO));
+  when(o.runEdit(eq(edit),anyString())).thenReturn(new OrchestratorResult(in,0,0,BigDecimal.ZERO));
+  editService(r,o).processEditAsync(edit.getId(),original.getId());
+  assertEquals("NEW_DOCUMENT",edit.getEditMode());
+  verify(o).runEdit(eq(edit),anyString());
+ }
+ @Test void anUnwritableOrEmptyTemplateEditFailsInsteadOfRedesigning() throws Exception {
+  for(String answer:List.of("{\"analysis\":\"...\"}",
     "{\"radical\":false,\"reason\":\"r\",\"changes\":[{\"id\":\"blocks/0/text\",\"text\":\"iki\\nsatır\"}]}")){
    Path in=styledDocx();
    Job original=fileJob(in,OutputFormat.DOCX);Job edit=fileJob(tmp.resolve("unused.docx"),OutputFormat.DOCX);edit.setStatus(JobStatus.PENDING);
    JobRepository r=repo(original);when(r.findById(edit.getId())).thenReturn(Optional.of(edit));
    ClaudeOrchestrator o=mock(ClaudeOrchestrator.class);
    when(o.runTemplateEdit(eq(edit),anyString())).thenReturn(new OrchestratorDocumentEditResult(answer,0,0,BigDecimal.ZERO));
-   when(o.runEdit(eq(edit),anyString())).thenReturn(new OrchestratorResult(in,0,0,BigDecimal.ZERO));
    editService(r,o).processEditAsync(edit.getId(),original.getId());
-   assertEquals("NEW_DOCUMENT",edit.getEditMode(),answer);
-   verify(o).runEdit(eq(edit),anyString());
+   assertEquals(JobStatus.FAILED,edit.getStatus(),answer);
+   assertTrue(edit.getError().startsWith("Şablon korunarak"),edit.getError());
+   verify(o,never()).runEdit(any(),anyString());
   }
  }
  @Test void closingOneEventSubscriberMustNotDisconnectOthers() {
